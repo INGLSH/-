@@ -8,8 +8,21 @@ from config import (
     CHECKPOINT_DIR, LOG_DIR, BEST_MODEL_PATH,
     EPOCHS,
 )
-from data import create_datasets, get_data_augmentation
+from data import create_datasets
 from model import build_model
+
+
+def setup_gpu():
+    gpus = tf.config.list_physical_devices("GPU")
+    if gpus:
+        for gpu in gpus:
+            tf.config.experimental.set_memory_growth(gpu, True)
+        print(f"GPU available: {len(gpus)} device(s)")
+        for gpu in gpus:
+            print(f"  {gpu}")
+    else:
+        print("WARNING: No GPU detected, training will be slow on CPU!")
+    return bool(gpus)
 
 
 def plot_training_history(history, save_dir):
@@ -33,13 +46,12 @@ def plot_training_history(history, save_dir):
 
 
 def main():
-    train_ds, val_ds = create_datasets()
+    has_gpu = setup_gpu()
 
-    augmentation = get_data_augmentation()
-    train_ds = train_ds.map(
-        lambda x, y: (augmentation(x, training=True), y),
-        num_parallel_calls=tf.data.AUTOTUNE,
-    )
+    if has_gpu:
+        tf.keras.mixed_precision.set_global_policy("mixed_float16")
+
+    train_ds, val_ds = create_datasets()
 
     model = build_model()
     model.summary()
