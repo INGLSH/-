@@ -1,40 +1,46 @@
-import tensorflow as tf
+import torch
+import torch.nn as nn
+from torchvision import models
 
-from config import IMG_SIZE, LEARNING_RATE
-
-
-def get_augmentation_layer():
-    return tf.keras.Sequential([
-        tf.keras.layers.RandomFlip("horizontal"),
-        tf.keras.layers.RandomRotation(0.1),
-        tf.keras.layers.RandomZoom(0.1),
-    ], name="augmentation")
+from config import LEARNING_RATE, WEIGHT_DECAY
 
 
-def build_model():
-    inputs = tf.keras.Input(shape=(*IMG_SIZE, 3))
+def build_model(num_classes=1):
+    model = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
 
-    x = get_augmentation_layer()(inputs)
+    for param in model.parameters():
+        param.requires_grad = False
 
-    base_model = tf.keras.applications.VGG16(
-        input_shape=(*IMG_SIZE, 3),
-        include_top=False,
-        weights="imagenet",
+    in_features = model.fc.in_features
+    model.fc = nn.Sequential(
+        nn.Linear(in_features, 512),
+        nn.ReLU(inplace=True),
+        nn.Dropout(0.3),
+        nn.Linear(512, 128),
+        nn.ReLU(inplace=True),
+        nn.Dropout(0.2),
+        nn.Linear(128, num_classes),
     )
-    base_model.trainable = False
-    x = base_model(x, training=False)
 
-    x = tf.keras.layers.GlobalAveragePooling2D()(x)
-    x = tf.keras.layers.Dense(256, activation="relu")(x)
-    x = tf.keras.layers.Dropout(0.5)(x)
-    outputs = tf.keras.layers.Dense(1, activation="sigmoid", dtype="float32")(x)
-
-    model = tf.keras.Model(inputs, outputs)
-
-    model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=LEARNING_RATE),
-        loss="binary_crossentropy",
-        metrics=["accuracy"],
-    )
+    for param in model.fc.parameters():
+        param.requires_grad = True
 
     return model
+
+
+def get_optimizer(model):
+    return torch.optim.AdamW(
+        filter(lambda p: p.requires_grad, model.parameters()),
+        lr=LEARNING_RATE,
+        weight_decay=WEIGHT_DECAY,
+    )
+
+
+def get_scheduler(optimizer, num_epochs):
+    return torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=num_epochs, eta_min=1e-6
+    )
+
+
+def get_criterion():
+    return nn.BCEWithLogitsLoss()

@@ -1,44 +1,36 @@
 import os
+import torch
+import torch.cuda.amp as amp
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import tensorflow as tf
 from sklearn.metrics import (
     accuracy_score, precision_score, recall_score, f1_score,
     confusion_matrix, classification_report, roc_curve, auc,
 )
 
-from config import BEST_MODEL_PATH, LOG_DIR, TRAIN_DIR, IMG_SIZE, VALIDATION_SPLIT, RANDOM_SEED
+from config import BEST_MODEL_PATH, LOG_DIR
+from data import create_dataloaders
+from model import build_model
 
 
-def get_validation_data():
-    from sklearn.model_selection import train_test_split
+@torch.no_grad()
+def collect_predictions(model, loader, device):
+    model.eval()
+    all_probs, all_labels = [], []
 
-    files = os.listdir(TRAIN_DIR)
-    paths, labels = [], []
-    for f in files:
-        if not f.endswith(".jpg"):
-            continue
-        paths.append(os.path.join(TRAIN_DIR, f))
-        labels.append(0 if f.startswith("cat") else 1)
+    for images, labels in loader:
+        images = images.to(device, non_blocking=True)
 
-    paths, labels = np.array(paths), np.array(labels)
-    _, val_paths, _, val_labels = train_test_split(
-        paths, labels,
-        test_size=VALIDATION_SPLIT,
-        stratify=labels,
-        random_state=RANDOM_SEED,
-    )
-    return val_paths, val_labels
+        with amp.autocast():
+            outputs = model(images).squeeze(1)
 
+        probs = torch.sigmoid(outputs).cpu().numpy()
+        all_probs.extend(probs)
+        all_labels.extend(labels.numpy())
 
-def preprocess(path):
-    img = tf.io.read_file(path)
-    img = tf.image.decode_jpeg(img, channels=3)
-    img = tf.image.resize(img, IMG_SIZE)
-    img = img / 255.0
-    return img
+    return np.array(all_probs), np.array(all_labels)
 
 
 def plot_confusion_matrix(cm, save_path):
@@ -78,26 +70,41 @@ def plot_roc_curve(y_true, y_prob, save_path):
     return roc_auc
 
 
+def plot_prediction_distribution(y_prob, save_path):
+    fig, ax = plt.subplots(figsize=(8, 4))
+    ax.hist(y_prob[y_prob < 0.5], bins=50, alpha=0.7, label="Cat", color="blue")
+    ax.hist(y_prob[y_prob >= 0.5], bins=50, alpha=0.7, label="Dog", color="orange")
+    ax.set_xlabel("Predicted Probability")
+    ax.set_ylabel("Count")
+    ax.set_title("Prediction Distribution")
+    ax.legend()
+    plt.tight_layout()
+    plt.savefig(save_path, dpi=150)
+    plt.close()
+
+
 def main():
-    model = tf.keras.models.load_model(BEST_MODEL_PATH)
-    val_paths, val_labels = get_validation_data()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    dataset = tf.data.Dataset.from_tensor_slices(val_paths)
-    dataset = dataset.map(preprocess, num_parallel_calls=tf.data.AUTOTUNE)
-    dataset = dataset.batch(32).prefetch(tf.data.AUTOTUNE)
+    model = build_model()
+    model.load_state_dict(torch.load(BEST_MODEL_PATH, map_location=device))
+    model = model.to(device)
 
-    y_prob = model.predict(dataset).flatten()
+    _, val_loader = create_dataloaders()
+
+    y_prob, y_true = collect_predictions(model, val_loader, device)
     y_pred = (y_prob >= 0.5).astype(int)
 
-    acc = accuracy_score(val_labels, y_pred)
-    prec = precision_score(val_labels, y_pred)
-    rec = recall_score(val_labels, y_pred)
-    f1 = f1_score(val_labels, y_pred)
-    cm = confusion_matrix(val_labels, y_pred)
-    roc_auc = plot_roc_curve(val_labels, y_prob, os.path.join(LOG_DIR, "roc_curve.png"))
+    acc = accuracy_score(y_true, y_pred)
+    prec = precision_score(y_true, y_pred)
+    rec = recall_score(y_true, y_pred)
+    f1 = f1_score(y_true, y_pred)
+    cm = confusion_matrix(y_true, y_pred)
+    roc_auc = plot_roc_curve(y_true, y_prob, os.path.join(LOG_DIR, "roc_curve.png"))
     plot_confusion_matrix(cm, os.path.join(LOG_DIR, "confusion_matrix.png"))
+    plot_prediction_distribution(y_prob, os.path.join(LOG_DIR, "pred_distribution.png"))
 
-    report = classification_report(val_labels, y_pred, target_names=["Cat", "Dog"])
+    report = classification_report(y_true, y_pred, target_names=["Cat", "Dog"])
 
     lines = [
         "Evaluation Results",
